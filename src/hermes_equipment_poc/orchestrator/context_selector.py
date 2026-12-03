@@ -9,7 +9,7 @@ from .validation import render_sources
 
 @dataclass(frozen=True)
 class Selection:
-    enabled: bool = False
+    enabled: bool = True
     max_sources: int = 8
     max_chars: int = 12000
     max_tokens: int = 4000

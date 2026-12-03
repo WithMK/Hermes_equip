@@ -50,7 +50,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--knowledge-scope", action="append", default=[])
     parser.add_argument("--constraint", action="append", default=[])
     parser.add_argument("--decision", action="append", default=[])
-    parser.add_argument("--context-selection", action="store_true")
+    parser.add_argument("--context-selection", action=argparse.BooleanOptionalAction, default=True,
+                        help="Select/compress evidence by default; --no-context-selection restores legacy handoff")
     parser.add_argument("--context-max-chars", type=int, default=12000)
     parser.add_argument("--context-max-sources", type=int, default=8)
     parser.add_argument("--top-k", type=int, default=8)

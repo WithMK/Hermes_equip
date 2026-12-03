@@ -1,5 +1,5 @@
 # 근거 선택과 예산
-CLI 및 웹 서버 시작 시 `--context-selection --top-k 12 --context-max-sources 8 --context-max-chars 12000`으로 활성화한다. 기본은 비활성이다. top-k는 기존 검색 상한(1~20), max-sources는 최종 상한이다. 두 값을 채울 필요는 없다. 필터와 검색 서버는 그대로 사용한다.
+CLI·웹 서버·Python 생성자에서 기본 활성화한다. 기존 실행 명령을 그대로 사용할 수 있다. `--no-context-selection` 또는 Python의 `Selection(enabled=False)`로 비활성화하여 이전 방식으로 복귀한다. `--context-selection`은 명시적 활성화 옵션으로 유지한다. 예산 조정 예시는 `--top-k 12 --context-max-sources 8 --context-max-chars 12000`이다. top-k는 기존 검색 상한(1~20), max-sources는 최종 상한이다. 두 값을 채울 필요는 없다. 필터와 검색 서버는 그대로 사용한다.
 
 단일 식별자 일반 질문에서는 일치한 근거와 검색 1순위의 의미 검색 결과를 우선한다. 검색 순위는 RAG의 기존 점수를 반영하며 식별자 일치 수와 exact_score를 우선할 수 있다. 같은 위치·개정의 동일 본문은 중복 전달하지 않는다. 일반 질문의 동일 깊이 Markdown 절에서 관련 절과 조건·주의 절을 발췌한다. 복합 작업, 코드, PDF, 불분명한 구조는 통째로 유지한다. 예산을 넘는 블록은 생략하며 인용 ID는 다시 부여하지 않는다. 단어 불일치나 암묵적인 절 간 참조로 중요한 내용이 빠질 가능성은 남는다.
 

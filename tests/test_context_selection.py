@@ -16,6 +16,15 @@ def fixture():
 
 
 class SelectionTests(unittest.TestCase):
+    def test_default_enabled_and_cli_opt_out(self):
+        from hermes_equipment_poc.orchestrator_cli import _parser
+        self.assertTrue(Selection().enabled)
+        args = ["--state-db", "unused.db", "--workspace-id", "W", "--equipment-rag-base-url", "http://localhost:1",
+                "--context-manager-base-url", "http://localhost:2"]
+        self.assertTrue(_parser().parse_args(args).context_selection)
+        self.assertFalse(_parser().parse_args(args + ["--no-context-selection"]).context_selection)
+        self.assertTrue(_parser().parse_args(args + ["--context-selection"]).context_selection)
+
     def pick(self, rows, kind='question', budget=30000):
         return select(rows,'E-024',kind,Selection(True),budget,lambda _:True)
 
