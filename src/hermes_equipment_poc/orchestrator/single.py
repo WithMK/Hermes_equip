@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from time import perf_counter
+from . import context_selector as cs
+import logging
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field, replace
@@ -163,6 +166,8 @@ class SingleOrchestrator:
         specialists: SpecialistDispatcher | None = None,
         delegation_planner: SequentialDelegationPlanner | None = None,
         artifact_store: ArtifactStore | None = None,
+        selection: cs.Selection | None = None,
+        count_prompt_tokens=None,
         evidence_character_budget: int = 30_000,
     ):
         if evidence_character_budget < 1000:
@@ -179,6 +184,8 @@ class SingleOrchestrator:
         else:
             assert rag is not None
             self.knowledge_provider = EquipmentRagKnowledgeProvider(rag)
+        self.selection = selection or cs.Selection()
+        self.count_prompt_tokens = count_prompt_tokens
         self.chat = chat
         self.classifier = classifier or RequestClassifier()
         self.specialists = specialists
@@ -210,13 +217,20 @@ class SingleOrchestrator:
                        equipment_id=subject if self.domain.domain_id == "equipment" else None)
 
     def run(self, request: OrchestratorRequest) -> OrchestratorResult:
-        scope = getattr(self.specialists, 'execution_scope', None)
-        if scope is not None:
-            with scope():
-                return self._run(request)
-        return self._run(request)
+        metrics = {'calls': []}
+        token = cs.active.set((self.selection, self.count_prompt_tokens, metrics))
+        try:
+            scope = getattr(self.specialists, 'execution_scope', None)
+            if scope is not None:
+                with scope():
+                    return self._run(request)
+            return self._run(request)
+        finally:
+            cs.active.reset(token)
 
     def _run(self, request: OrchestratorRequest) -> OrchestratorResult:
+        started = perf_counter()
+        metrics = cs.active.get()[2]
         request = self.validate_request(request)
         inherited = []
         for source_id in request.decision_task_ids:
@@ -305,12 +319,28 @@ class SingleOrchestrator:
 
             sources: list[dict[str, Any]] = []
             evidence: list[EvidenceReference] = []
+            context_pack = ContextPack(
+                task_id=task_id,
+                objective=request.objective,
+                equipment_id=request.equipment_id,
+                domain_id=self.domain.domain_id,
+                subject_id=request.subject_id,
+                conversation=request.conversation,
+                project_id=request.project_id,
+                project_memory=request.project_memory,
+                constraints=request.constraints,
+                decisions=request.decisions,
+                evidence=(),
+                requested_output=self._requested_output(kind),
+            )
+
             if plan.required:
                 task = self.state_store.transition_task(
                     task_id,
                     TaskStatus.RETRIEVING,
                     expected_version=task.version,
                 )
+                search_start = perf_counter()
                 response = self.knowledge_provider.search(KnowledgeQuery(
                     query=plan.query,
                     source_type=plan.source_type,
@@ -320,10 +350,25 @@ class SingleOrchestrator:
                     project=request.knowledge_project,
                     repository=request.repository,
                 ))
+                metrics['retrieval_ms'] = round((perf_counter()-search_start)*1000, 2)
                 sources = [dict(source) for source in response.sources[:request.top_k]]
                 if self.domain.domain_id == "document" and any(source.get("source_type") != "document" for source in sources):
                     raise ValueError("document domain requires document evidence")
-                sources = bounded_sources(sources, self.evidence_character_budget)
+                selection_start = perf_counter()
+                legacy = bounded_sources(sources, self.evidence_character_budget)
+                metrics.update(candidate_count=len(sources), candidate_ids=[s['source_id'] for s in sources],
+                               before_chars=len(render_sources(legacy)))
+                if self.selection.enabled:
+                    sources = cs.select(sources, request.objective, kind.value, self.selection,
+                        self.evidence_character_budget, lambda items: cs.within(
+                            self._messages(context_pack, items), self.selection, self.count_prompt_tokens))
+                else:
+                    sources = legacy
+                metrics.update(selected_count=len(sources), after_chars=len(render_sources(sources)),
+                               selection_ms=round((perf_counter()-selection_start)*1000, 2))
+                if self.count_prompt_tokens:
+                    for name, items in [('before',legacy), ('after',sources)]:
+                        metrics[name+'_direct_prompt_tokens'] = self.count_prompt_tokens(self._messages(context_pack, items))
                 evidence = self._evidence(sources, plan.source_type)
                 for item in evidence:
                     self.state_store.add_evidence(task_id, item)
@@ -342,21 +387,7 @@ class SingleOrchestrator:
                 TaskStatus.DELEGATED,
                 expected_version=task.version,
             )
-            context_pack = ContextPack(
-                task_id=task_id,
-                objective=request.objective,
-                equipment_id=request.equipment_id,
-                domain_id=self.domain.domain_id,
-                subject_id=request.subject_id,
-                conversation=request.conversation,
-                project_id=request.project_id,
-                project_memory=request.project_memory,
-                constraints=request.constraints,
-                decisions=request.decisions,
-                evidence=tuple(evidence),
-                requested_output=self._requested_output(kind),
-            )
-
+            context_pack = replace(context_pack, evidence=tuple(evidence))
             delegations: tuple[SpecialistOutcome, ...] = ()
             if plan.required and not evidence:
                 completion = ChatCompletionResult(
@@ -384,14 +415,14 @@ class SingleOrchestrator:
                         usage=last.usage,
                     )
                 else:
-                    completion = self.chat.complete(
-                        self._messages(context_pack, sources),
+                    completion = cs.complete(self.chat,
+                        self._messages(context_pack, sources), "direct", source_ids=[s["source_id"] for s in sources],
                         session_id=self._context_session_id(request),
                         temperature=request.temperature, max_tokens=request.max_tokens,
                     )
             else:
-                completion = self.chat.complete(
-                    self._messages(context_pack, sources),
+                completion = cs.complete(self.chat,
+                    self._messages(context_pack, sources), "direct", source_ids=[s["source_id"] for s in sources],
                     session_id=self._context_session_id(request),
                     temperature=request.temperature, max_tokens=request.max_tokens,
                 )
@@ -434,6 +465,7 @@ class SingleOrchestrator:
                 task_id,
                 {
                     "phase": "validated",
+                    "context_metrics": dict(metrics, elapsed_ms=round((perf_counter()-started)*1000, 2)),
                     "answer": completion.content,
                     "source_ids": [item.source_id for item in evidence],
                     "delegated_agents": [item.agent.value for item in delegations],
@@ -454,6 +486,8 @@ class SingleOrchestrator:
                 TaskStatus.COMPLETED,
                 expected_version=task.version,
             )
+            metrics['server_elapsed_ms'] = round((perf_counter()-started)*1000, 2)
+            logging.getLogger(__name__).info("context_metrics task=%s %s", task_id, json.dumps(metrics))
             return OrchestratorResult(
                 task_id=task_id,
                 request_kind=kind,

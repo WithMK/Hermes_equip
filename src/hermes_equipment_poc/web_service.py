@@ -53,6 +53,7 @@ class TaskWorker:
         self.lock_path = Path(str(path) + ".worker.lock")
         self.projects = None
         self.default_retrieval_mode = 'required'
+        self.candidate_limit = 8
 
     def db(self):
         connection = sqlite3.connect(self.path, timeout=5)
@@ -137,6 +138,7 @@ class TaskWorker:
         # Project and task identities isolate C/M sessions even when clients reuse a label.
         session = 'project-' + hashlib.sha256(json.dumps([self.workspace_id, value.project_id, task_id, value.session_id]).encode()).hexdigest() if value.project_id else value.session_id
         request = OrchestratorRequest(
+            top_k=self.candidate_limit,
             workspace_id=self.workspace_id, task_id=task_id,
             objective=value.objective, session_id=session,
             equipment_id=value.equipment_id,
@@ -208,7 +210,7 @@ def create_app(engine, workspace_id: str, *, agents: list[dict] | None = None,
                health_checks: dict | None = None, queue_capacity: int = 20,
                openai_api_key: str = "", chat_wait_seconds: float = 600,
                agent_manager=None, managed_dispatcher=None, material_client=None,
-               material_watch_entries=None, material_watch_interval=10, retrieval_mode='required'):
+               material_watch_entries=None, material_watch_interval=10, retrieval_mode='required', candidate_limit=8):
     store = engine.state_store
     workspace = store.get_workspace(workspace_id)
     if workspace['domain_id'] != engine.domain.domain_id:
@@ -216,6 +218,9 @@ def create_app(engine, workspace_id: str, *, agents: list[dict] | None = None,
     worker = TaskWorker(engine, workspace_id, Path(str(store.path) + '.web.db'), queue_capacity)
     if retrieval_mode not in {'required', 'auto'}:
         raise ValueError('retrieval_mode must be required or auto')
+    if not 1 <= candidate_limit <= 20:
+        raise ValueError("candidate limit must be 1..20")
+    worker.candidate_limit = candidate_limit
     worker.default_retrieval_mode = retrieval_mode
     static = Path(__file__).parent / 'web_static'
     agents = agents or []

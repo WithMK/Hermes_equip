@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .http_client import JsonApiClient
+from .orchestrator.context_selector import Selection
 from .knowledge import EquipmentRagKnowledgeProvider
 from .orchestrator import (AgentOrchestraStateStore, ContextManagerChatClient,
     MarkdownArtifactStore, SingleOrchestrator, SpecialistAgent, StateNotFoundError)
@@ -82,7 +83,7 @@ def main(argv=None):
     configured = _specialist_dispatcher(provider_args)
     managed = ManagedDispatcher(manager, {role: provider for role, provider in configured.providers.items()
                                          if role.value in manager.templates}, args.domain)
-    engine = SingleOrchestrator(store, chat=chat, knowledge_provider=EquipmentRagKnowledgeProvider(rag), domain_id=args.domain, specialists=managed if args.enable_specialists else None, artifact_store=artifacts)
+    engine = SingleOrchestrator(store, chat=chat, selection=Selection(args.context_selection,args.context_max_sources,args.context_max_chars), knowledge_provider=EquipmentRagKnowledgeProvider(rag), domain_id=args.domain, specialists=managed if args.enable_specialists else None, artifact_store=artifacts)
     from .web_service import create_app
     import uvicorn
     uvicorn.run(create_app(engine, args.workspace_id, agents=entries, health_checks=checks,
@@ -90,7 +91,7 @@ def main(argv=None):
                           agent_manager=manager, managed_dispatcher=managed,
                           material_client=client(args.equipment_rag_base_url, 'EQUIPMENT_RAG_INGESTION_KEY') if args.enable_document_uploads else None,
                           material_watch_entries=watch_entries, material_watch_interval=args.material_watch_interval,
-                          retrieval_mode=args.retrieval_mode),
+                          retrieval_mode=args.retrieval_mode, candidate_limit=args.top_k),
                 host='127.0.0.1', port=args.port, workers=1, proxy_headers=False)
 
 
