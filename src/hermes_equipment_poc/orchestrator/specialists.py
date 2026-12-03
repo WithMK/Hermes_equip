@@ -7,6 +7,7 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from .chat_client import ChatCompletionResult
 from .models import AgentResult, ContextPack, EvidenceReference
+from . import context_selector as cs
 from .validation import bounded_sources, citations, render_sources, validate_answer, validate_finish
 
 
@@ -148,10 +149,15 @@ class OpenAiSpecialistDispatcher:
         if provider is None:
             raise ValueError(f"specialist provider is not configured: {agent.value}")
         sources = bounded_sources(sources, self.evidence_character_budget)
+        trace = cs.active.get()
+        if trace and trace[0].enabled:
+            while sources and not cs.within(self._messages(agent, context, sources, previous), trace[0], trace[1]):
+                sources.pop()
         if not sources:
             raise ValueError("no usable evidence within specialist budget")
-        completion = provider.complete(
-            self._messages(agent, context, sources, previous),
+        completion = cs.complete(provider,
+            self._messages(agent, context, sources, previous), agent.value,
+            source_ids=[s["source_id"] for s in sources],
             session_id=session_id,
             temperature=0.1,
             max_tokens=1800,

@@ -47,6 +47,8 @@ def render_source(source: Mapping[str, Any]) -> str:
     label = " | ".join(str(source.get(key)) for key in (
         "file_name", "relative_path", "class_name", "method_name", "section"
     ) if source.get(key))[:1000]
+    if source.get('_selection_locator'):
+        label += ' | ' + source['_selection_locator']
     return f"[{source['source_id']}] {label}\n{source.get('code') or source.get('text') or ''}".strip()
 
 

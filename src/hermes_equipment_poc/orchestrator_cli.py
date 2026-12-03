@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .http_client import JsonApiClient
+from .orchestrator.context_selector import Selection
 from .knowledge import EquipmentRagKnowledgeProvider
 from .orchestrator import (
     AgentOrchestraStateStore,
@@ -49,6 +50,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--knowledge-scope", action="append", default=[])
     parser.add_argument("--constraint", action="append", default=[])
     parser.add_argument("--decision", action="append", default=[])
+    parser.add_argument("--context-selection", action="store_true")
+    parser.add_argument("--context-max-chars", type=int, default=12000)
+    parser.add_argument("--context-max-sources", type=int, default=8)
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--equipment-rag-base-url", required=True)
     parser.add_argument("--equipment-rag-retrieve-path", default="/v1/retrieve")
@@ -170,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
         orchestrator = SingleOrchestrator(
             store,
             chat=chat,
+            selection=Selection(args.context_selection,args.context_max_sources,args.context_max_chars),
             knowledge_provider=EquipmentRagKnowledgeProvider(rag),
             domain_id=args.domain,
             specialists=_specialist_dispatcher(args),

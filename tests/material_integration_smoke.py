@@ -19,6 +19,7 @@ import uvicorn
 
 from hermes_equipment_poc.http_client import JsonApiClient
 from hermes_equipment_poc.knowledge import EquipmentRagKnowledgeProvider
+from hermes_equipment_poc.orchestrator.context_selector import Selection
 from hermes_equipment_poc.orchestrator import AgentOrchestraStateStore, OrchestratorRequest, RequestKind, SingleOrchestrator
 from hermes_equipment_poc.service_clients import EquipmentRagClient
 from hermes_equipment_poc.web_service import create_app
@@ -115,7 +116,7 @@ def main():
         # Its default policy must still call the real RAG and pass the body to C/M.
         state.create_workspace('plain', name='Plain question')
         plain_chat = FakeChat('내부 검토 후 승인합니다 [D1].')
-        plain = SingleOrchestrator(state, chat=plain_chat,
+        plain = SingleOrchestrator(state, chat=plain_chat, selection=Selection(True),
             knowledge_provider=EquipmentRagKnowledgeProvider(EquipmentRagClient(JsonApiClient(rag_url))))
         plain_result = plain.run(OrchestratorRequest('plain', '구매 승인 전 절차를 알려주세요', request_kind=RequestKind.QUESTION))
         assert plain_result.finish_reason != 'no_evidence', plain_result
