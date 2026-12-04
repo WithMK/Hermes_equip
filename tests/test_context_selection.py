@@ -31,7 +31,7 @@ class SelectionTests(unittest.TestCase):
     def test_extractive_exact_duplicate_rank_and_caution(self):
         rows = fixture()
         chosen = self.pick(rows)
-        self.assertEqual([s['source_id'] for s in chosen], ['S1'])
+        self.assertEqual([s['source_id'] for s in chosen], ['S1', 'S3'])
         self.assertEqual(chosen[0]['record_id'],'a')
         self.assertIn('History', rows[0]['text'])
         self.assertNotIn('History', chosen[0]['text'])
@@ -54,6 +54,45 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.pick([]),[])
         self.assertIn('S3',[s['source_id'] for s in self.pick(list(reversed(rows)))])
 
+    def test_complementary_semantic_source_without_identifier_is_preserved(self):
+        rows = [dict(source_id='S1', source_type='document', text='E-024 vacuum alarm'),
+                dict(source_id='S2', source_type='document', text='Interlock release requires the door sensor.')]
+        self.assertEqual([s['source_id'] for s in self.pick(rows)], ['S1', 'S2'])
+
+    def test_compression_retains_conditions_negation_and_cross_references(self):
+        from hermes_equipment_poc.orchestrator.context_selector import excerpt
+        for condition in ('If power is on, stop.', 'Never bypass the sensor.',
+                          'When pressure drops, close the valve.', '전원을 끄지 않으면 작동 불가.'):
+            source = dict(source_type='document', text='## E-024\nReset.\n## Limits\n'+condition+'\n## History\nLegacy.')
+            self.assertIn(condition, excerpt(source, {'e-024'})['text'])
+        for reference in ('See the following section.', 'Use [procedure][reset].'):
+            source = dict(source_type='document', text='## E-024\n'+reference+'\n## Procedure\nDisconnect.\n[reset]: /manual')
+            self.assertEqual(excerpt(source, {'e-024'}), source)
+
+    def test_budget_exhaustion_is_not_reported_as_no_search_results(self):
+        from hermes_equipment_poc.orchestrator import OrchestratorExecutionError
+        for retrieval_mode, rows in [('required', fixture()), ('auto', [])]:
+            with tempfile.TemporaryDirectory() as temp:
+                store = AgentOrchestraStateStore(Path(temp)/'s.db')
+                store.create_workspace('W', name='W')
+                chat = FakeChat()
+                engine = SingleOrchestrator(store, FakeRag(rows), chat,
+                                            selection=Selection(max_chars=100))
+                with self.assertRaisesRegex(OrchestratorExecutionError, 'ContextBudgetExceeded'):
+                    engine.run(OrchestratorRequest('W', 'hello', task_id='budget', retrieval_mode=retrieval_mode))
+                self.assertEqual(chat.calls, [])
+                checkpoint = store.latest_checkpoint('budget')['payload']
+                self.assertEqual(checkpoint['phase'], 'failed')
+                self.assertEqual(checkpoint['context_metrics']['failure_type'], 'ContextBudgetExceeded')
+
+    def test_limits_and_token_counter_reject_invalid_values(self):
+        for value in (True, 1.5, '10', 0, -1):
+            with self.assertRaises(ValueError):
+                Selection(max_chars=value)
+        for value in (True, -1, float('nan'), '2'):
+            with self.assertRaises(ValueError):
+                within([{'content':'a'}], Selection(), lambda _: value)
+
     def test_tokenizer_over_whole_messages(self):
         self.assertFalse(within([{'content':'abc'}],Selection(True,max_tokens=2),lambda ms:len(ms[0]['content'])))
 
@@ -71,7 +110,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(len(m['calls']),1)
                 self.assertEqual(m['calls'][0]['prompt_chars'],sum(len(x['content']) for x in chat.calls[0]['messages']))
                 summaries.append((m['selected_count'],m['after_chars'],m['calls'][0]['prompt_chars']))
-        self.assertEqual([x[0] for x in summaries],[3,1])
+        self.assertEqual([x[0] for x in summaries],[3,2])
         self.assertLess(summaries[1][2],summaries[0][2])
         print('selection A/B: sources, evidence chars, prompt chars:',summaries)
 
