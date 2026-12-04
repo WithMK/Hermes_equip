@@ -15,15 +15,23 @@ class Selection:
     max_tokens: int = 4000
 
     def __post_init__(self):
-        if min(self.max_sources, self.max_chars, self.max_tokens) < 1:
-            raise ValueError("Selection limits must be positive")
+        if type(self.enabled) is not bool or any(
+            type(value) is not int or value < 1
+            for value in (self.max_sources, self.max_chars, self.max_tokens)
+        ):
+            raise ValueError("Selection requires a boolean enabled flag and positive integer limits")
+
+
+class ContextBudgetExceeded(ValueError):
+    """Evidence exists but cannot safely fit, or mandatory context is too large."""
 
 
 # Request-local so managed and project-specific dispatchers share the policy.
 active = ContextVar('selection_trace', default=None)
 word = re.compile(r'[\w]+(?:[-.:/][\w]+)*')
 heading = re.compile(r'(?m)^#{1,6} [^\n]+')
-critical = re.compile(r'예외|주의|금지|필수|단,|경우|조건|제외|경고|unless|except|warning|caution|must|only if|do not|required|prerequisite', re.I)
+critical = re.compile(r'예외|주의|금지|필수|단,|경우|조건|제외|경고|않|없|불가|금물|해야|하면|일 때|전에는|후에|\b(?:if|when|unless|except|warning|caution|must|not|never|without|before|after|required|prerequisite)\b', re.I)
+cross_reference = re.compile(r'참조|참고|상기|하기|다음 절|이전 절|\b(?:see|refer|above|below|following|preceding)\b|\[[^\]\n]+\]\s*\[|(?m:^\s*\[[^\]\n]+\]:)', re.I)
 
 
 def body(s):
@@ -32,7 +40,7 @@ def body(s):
 
 def excerpt(s, terms):
     value = body(s)
-    if s.get('source_type') != 'document' or s.get('code') or '```' in value or '~~~' in value or str(s.get('file_name','')).lower().endswith('.pdf'):
+    if s.get('source_type') != 'document' or s.get('code') or '```' in value or '~~~' in value or str(s.get('file_name','')).lower().endswith('.pdf') or cross_reference.search(value):
         return s
     heads = list(heading.finditer(value))
     # Only omit unrelated sibling sections; keep preamble, complete tables,
@@ -58,7 +66,6 @@ def select(sources, query, kind, policy, evidence_limit, fits):
             continue
         matches = ids & set(re.findall(r'[a-z0-9_]+(?:[-.:/][a-z0-9_]+)*', (body(s)+' '+str(s.get('method_name',''))).casefold()))
         rows.append((rank,s,matches))
-    simple = kind == 'question' and len(ids)==1
     # Preserve top semantic hit even when its vocabulary differs. Upstream
     # ordering already incorporates retrieval scores; exact score breaks ties.
     rows.sort(key=lambda r:(-len(r[2]), -float(r[1].get('exact_score') or 0), r[0]))
@@ -69,10 +76,9 @@ def select(sources, query, kind, policy, evidence_limit, fits):
             first.setdefault(row[1].get('source_type'), row[0])
         rows.sort(key=lambda row: row[0] not in first.values())
     selected, seen = [], set()
-    have_exact = False
     for rank,s,matches in rows:
-        if simple and have_exact and not matches and rank != 0:
-            continue
+        # Absence of a query identifier does not make a semantic hit irrelevant:
+        # procedures and interlock conditions often live in a separate chunk.
         item = excerpt(s, terms) if kind == 'question' else s
         locator = ' | '.join(f'{k}={item[k]}' for k in ('page','slide','sheet','cell_range','revision','start_line','end_line') if item.get(k))
         if locator:
@@ -86,21 +92,26 @@ def select(sources, query, kind, policy, evidence_limit, fits):
             continue
         selected = trial
         seen.add(key)
-        have_exact |= bool(matches)
         if len(selected) == policy.max_sources:
             break
     return selected
 
 
 def within(messages, policy, counter):
-    return (counter(messages) <= policy.max_tokens if counter else
-            sum(len(m['content']) for m in messages) <= policy.max_chars)
+    if counter:
+        count = counter(messages)
+        if type(count) is not int or count < 0:
+            raise ValueError("Prompt token counter must return a non-negative integer")
+        return count <= policy.max_tokens
+    return sum(len(m['content']) for m in messages) <= policy.max_chars
 
 
 def complete(provider, messages, role, *, source_ids=(), **kwargs):
     trace = active.get()
     if trace is None:
         return provider.complete(messages, **kwargs)
+    if trace[0].enabled and not within(messages, trace[0], trace[1]):
+        raise ContextBudgetExceeded("Prompt exceeds context budget; shorten conversation/project memory or increase the configured context limit")
     start = perf_counter()
     row = {'role':role, 'source_ids':list(source_ids), 'prompt_chars':sum(len(m['content']) for m in messages)}
     trace[2]['calls'].append(row)
