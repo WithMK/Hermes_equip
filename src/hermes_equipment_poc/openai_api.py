@@ -115,9 +115,9 @@ def install_openai_api(app, worker, api_key: str, wait_seconds: float):
             # avoid accumulating the same history twice or mixing unrelated chats.
             task = TaskInput(objective=value.messages[-1].content,
                              session_id="owui-" + uuid4().hex, **options)
-            task_id = worker.submit(task, conversation=tuple(m.model_dump() for m in value.messages[:-1]),
-                                    temperature=value.temperature,
-                                    max_tokens=value.max_completion_tokens or value.max_tokens)
+            task_id = await asyncio.to_thread(
+                worker.submit, task, conversation=tuple(m.model_dump() for m in value.messages[:-1]),
+                temperature=value.temperature, max_tokens=value.max_completion_tokens or value.max_tokens)
         except (ValidationError, ValueError, TypeError):
             return error("Invalid or oversized chat request; check supported text fields and domain options")
         except HTTPException as exc:

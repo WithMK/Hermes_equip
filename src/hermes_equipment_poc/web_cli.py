@@ -20,6 +20,7 @@ def main(argv=None):
     parser = _parser()
     parser.description = 'Local A/O web interface (one process, http://127.0.0.1:8650)'
     parser.add_argument('--port', type=int, default=8650)
+    parser.add_argument('--cm-interactive', action='store_true', help='Require idle ContextManager before submitting interactive work')
     parser.add_argument('--enable-document-uploads', action='store_true')
     parser.add_argument('--material-watch-config', type=Path, help='Operator-owned JSON list of project folders')
     parser.add_argument('--material-watch-interval', type=int, default=10)
@@ -87,6 +88,7 @@ def main(argv=None):
     from .web_service import create_app
     import uvicorn
     uvicorn.run(create_app(engine, args.workspace_id, agents=entries, health_checks=checks,
+                          cm_status=client(args.context_manager_base_url, 'CONTEXT_MANAGER_API_KEY', 8) if args.cm_interactive else None,
                           openai_api_key=os.environ.get('AO_API_KEY', ''),
                           agent_manager=manager, managed_dispatcher=managed,
                           material_client=client(args.equipment_rag_base_url, 'EQUIPMENT_RAG_INGESTION_KEY') if args.enable_document_uploads else None,

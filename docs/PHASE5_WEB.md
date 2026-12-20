@@ -1,5 +1,21 @@
 # Phase 5 — local A/O API and control interface
 
+### Optional interactive mode with ContextManager Phase 1-4
+
+Pass `--cm-interactive` to `web_cli` when all interactive generation uses a
+single C/M instance. The console polls availability, preserves the draft and
+disables submission while busy. Before journaling a job the worker checks
+`GET /v1/status` and limits pending plus running jobs to one. A busy server
+returns 429 and an unverified state returns 503. Availability is advisory,
+so a different client may still win the generation slot after submission.
+Leave the flag off for the existing batch queue. This option does not
+provide cancellation of an entire A/O workflow.
+
+To verify locally, set `PYTHONPATH` to `src`, install the web and test
+dependencies and Playwright, and run `python tests/cm_interactive_smoke.py`
+with Edge installed and Qwen3 4B available as `local-chat` on port 8091.
+The smoke test uses temporary SQLite files and synthetic evidence.
+
 This page describes the Phase 5 baseline. Version 0.6.0 adds
 [Agent profile management](AGENT_MANAGEMENT.md) to `web_cli`; its management routes
 and execution/version behavior supersede the read-only registry limits below.
