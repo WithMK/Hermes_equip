@@ -39,6 +39,18 @@ class WebServiceTests(unittest.TestCase):
     def submit(self, **kwargs):
         return self.client.post('/v1/tasks', json={'objective':'문서 분석', **kwargs}, headers={'X-AO-Request':'1'})
 
+    def test_interactive_unavailable_does_not_enqueue(self):
+        class Status:
+            def get(self, path):
+                raise TimeoutError("private detail")
+
+        self.app.state.worker.cm_status = Status()
+        response = self.submit()
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn('private detail', response.text)
+        with closing(self.app.state.worker.db()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM web_jobs').fetchone()[0], 0)
+
     def done(self, task_id):
         for _ in range(150):
             data = self.client.get('/v1/tasks/' + task_id).json()

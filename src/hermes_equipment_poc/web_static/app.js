@@ -4,6 +4,19 @@ let selected = localStorage.getItem('ao-task') || '', polling = false, artifactK
 let manageAgents = false, editingAgent = null;
 let currentProject = localStorage.getItem('ao-project') || '', projects = [], editingProject = null, editingNote = null;
 let workspaceName = '', projectTasks = [], activeTask = null;
+let cmBlocked = false, submitting = false;
+function updateSubmit() {
+  $('submit').disabled = cmBlocked || submitting || projects.find(p => p.project_id === currentProject)?.status === 'archived';
+}
+async function pollInference() {
+  let status = 'unavailable';
+  try { status = (await api('/v1/inference-status')).status; } catch {}
+  cmBlocked = status !== 'available';
+  text('mode', status === 'busy' ? '답변 생성 중 · 작성한 질문은 완료 후 직접 전송해 주세요.' :
+    cmBlocked ? '모델 상태 확인 중 · 작성한 질문은 유지됩니다.' : 'C/M 사용 가능 · 한 번에 한 건만 실행합니다.');
+  updateSubmit();
+  setTimeout(pollInference, 1200);
+}
 let materialUploads = false, materialRows = [], materialBusy = false;
 let assignmentPreview = null, assignmentPreviewRequest = 0;
 let assignmentState = null, assignmentProfiles = [], assignmentDirty = false, assignmentSaving = false, assignmentLoad = 0;
@@ -74,6 +87,12 @@ async function start() {
   const config = await api('/v1/workspace'); text('workspace-name', config.name);
   workspaceName = config.name; $('retrieval-mode').value = config.default_retrieval_mode || 'required';
   materialUploads = !!config.material_uploads_enabled;
+  if (config.cm_interactive) {
+    cmBlocked = true;
+    updateSubmit();
+    $('mode').setAttribute('role', 'status');
+    pollInference();
+  }
   text('subject-label', `${config.subject_label || 'Equipment'} ID (선택)`);
   $('equipment').placeholder = config.domain_id === 'document' ? '예: 구매절차' : '예: E-024';
   for (const option of Array.from($('kind').options)) {
@@ -117,7 +136,7 @@ async function showProject() {
   const project = projects.find(p => p.project_id === currentProject);
   $('project-panel').hidden = !project; $('project-edit').disabled = !project;
   $('use-memory').disabled = !project; $('task-source').disabled = !project;
-  $('submit').disabled = project?.status === 'archived';
+  updateSubmit();
   $('equipment').value = project?.subject_id || ''; $('equipment').readOnly = !!project?.subject_id;
   text('workspace-name', project ? `${workspaceName} / ${project.name}` : workspaceName);
   resetNote(); $('project-history').hidden = true;
@@ -251,13 +270,15 @@ $('agent-editor').addEventListener('submit', async event => {
   } catch(e) { showError(e); } finally { $('agent-save').disabled = false; }
 });
 $('task-form').addEventListener('submit', async event => {
-  event.preventDefault(); text('error', ''); $('submit').disabled = true;
+  event.preventDefault();
+  if ($('submit').disabled) return;
+  text('error', ''); submitting = true; updateSubmit();
   try {
     if (!$('session').value.trim()) $('session').value = `ui-${crypto.randomUUID()}`;
     localStorage.setItem('ao-session', $('session').value);
     const result = await api('/v1/tasks', { method: 'POST', body: JSON.stringify({objective: $('objective').value, session_id: $('session').value, subject_id: $('equipment').value.trim() || null, request_kind: $('kind').value || null, retrieval_mode: $('retrieval-mode').value, create_artifact: $('artifact').checked, project_id: currentProject, use_memory: $('use-memory').checked, source_task_id: $('task-source').value.trim()}) });
     selected = result.task_id; localStorage.setItem('ao-task', selected); await refresh();
-  } catch (e) { showError(e); } finally { $('submit').disabled = projects.find(p => p.project_id === currentProject)?.status === 'archived'; }
+  } catch (e) { showError(e); } finally { submitting = false; updateSubmit(); }
 });
 $('refresh').addEventListener('click', () => Promise.all([refresh(), loadAgents(), loadProjects()]).catch(showError));
 start().catch(showError);

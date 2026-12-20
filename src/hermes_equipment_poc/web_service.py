@@ -47,6 +47,7 @@ class TaskWorker:
         self.workspace_id = workspace_id
         self.path = path
         self.capacity = capacity
+        self.cm_status = None
         self.wake = threading.Event()
         self.stop = threading.Event()
         self.thread = None
@@ -106,7 +107,29 @@ class TaskWorker:
             self.thread.join()  # adapter timeouts bound in-flight request duration
         self.lock_path.unlink(missing_ok=True)
 
+    def availability(self):
+        if self.cm_status is None:
+            return 'disabled'
+        with closing(self.db()) as db:
+            if db.execute("SELECT 1 FROM web_jobs WHERE status IN ('queued','running') LIMIT 1").fetchone():
+                return 'busy'
+        try:
+            data = self.cm_status.get('/v1/status')
+            if data.get('status') == 'available' and data.get('available') is True:
+                return 'available'
+            if data.get('status') == 'busy':
+                return 'busy'
+        except Exception:
+            pass
+        return 'unavailable'
+
     def submit(self, value: TaskInput, *, conversation=(), temperature=0.1, max_tokens=1200):
+        if self.cm_status is not None:
+            state = self.availability()
+            if state == 'busy':
+                raise HTTPException(429, '현재 AI가 답변을 생성하고 있습니다. 완료 후 다시 전송해 주세요.')
+            if state != 'available':
+                raise HTTPException(503, '모델 상태를 확인할 수 없습니다. 잠시 후 다시 전송해 주세요.')
         task_id = 'web-' + uuid4().hex
         subject = value.subject_id or value.equipment_id
         project_memory, knowledge_project, repository = '', None, None
@@ -158,6 +181,8 @@ class TaskWorker:
             db.execute('BEGIN IMMEDIATE')
             count = db.execute("SELECT count(*) FROM web_jobs WHERE status IN ('queued','running')").fetchone()[0]
             if count >= self.capacity:
+                if self.cm_status is not None:
+                    raise HTTPException(429, '진행 중인 작업이 있습니다. 완료 후 다시 전송해 주세요.')
                 raise HTTPException(429, 'Task queue is full')
             mode = 'specialists' if self.engine.specialists is not None else 'direct'
             db.execute("INSERT INTO web_jobs(id,request,status,mode,project_id) VALUES(?,?,'queued',?,?)", (task_id, json.dumps(asdict(request)), mode, value.project_id))
@@ -207,7 +232,7 @@ class TaskWorker:
 
 
 def create_app(engine, workspace_id: str, *, agents: list[dict] | None = None,
-               health_checks: dict | None = None, queue_capacity: int = 20,
+               health_checks: dict | None = None, queue_capacity: int = 20, cm_status=None,
                openai_api_key: str = "", chat_wait_seconds: float = 600,
                agent_manager=None, managed_dispatcher=None, material_client=None,
                material_watch_entries=None, material_watch_interval=10, retrieval_mode='required', candidate_limit=8):
@@ -215,7 +240,8 @@ def create_app(engine, workspace_id: str, *, agents: list[dict] | None = None,
     workspace = store.get_workspace(workspace_id)
     if workspace['domain_id'] != engine.domain.domain_id:
         raise ValueError('workspace domain differs from configured domain')
-    worker = TaskWorker(engine, workspace_id, Path(str(store.path) + '.web.db'), queue_capacity)
+    worker = TaskWorker(engine, workspace_id, Path(str(store.path) + '.web.db'), 1 if cm_status is not None else queue_capacity)
+    worker.cm_status = cm_status
     if retrieval_mode not in {'required', 'auto'}:
         raise ValueError('retrieval_mode must be required or auto')
     if not 1 <= candidate_limit <= 20:
@@ -304,9 +330,14 @@ def create_app(engine, workspace_id: str, *, agents: list[dict] | None = None,
     def health():
         return {'status': 'ok', 'mode': 'local-single-user', 'worker_alive': bool(worker.thread and worker.thread.is_alive())}
 
+    @app.get('/v1/inference-status')
+    def inference_status():
+        return {'status': worker.availability()}
+
     @app.get('/v1/workspace')
     def workspace_info():
         return {'workspace_id': workspace_id, 'name': workspace['name'],
+                'cm_interactive': cm_status is not None,
                 'material_uploads_enabled': material_client is not None,
                 'default_retrieval_mode': worker.default_retrieval_mode,
                 'domain_id': engine.domain.domain_id,
