@@ -358,6 +358,7 @@ class SingleOrchestrator:
                 legacy = bounded_sources(sources, self.evidence_character_budget)
                 metrics.update(candidate_count=len(sources), candidate_ids=[s['source_id'] for s in sources],
                                before_chars=len(render_sources(legacy)))
+                has_content = any(cs.body(source).strip() for source in sources)
                 if self.selection.enabled:
                     sources = cs.select(sources, request.objective, kind.value, self.selection,
                         self.evidence_character_budget, lambda items: cs.within(
@@ -366,6 +367,9 @@ class SingleOrchestrator:
                     sources = legacy
                 metrics.update(selected_count=len(sources), after_chars=len(render_sources(sources)),
                                selection_ms=round((perf_counter()-selection_start)*1000, 2))
+                if self.selection.enabled and has_content and not sources:
+                    raise cs.ContextBudgetExceeded(
+                        "Retrieved evidence cannot fit the context budget; shorten conversation/project memory or increase the configured context limit")
                 if self.count_prompt_tokens:
                     for name, items in [('before',legacy), ('after',sources)]:
                         metrics[name+'_direct_prompt_tokens'] = self.count_prompt_tokens(self._messages(context_pack, items))
@@ -501,6 +505,14 @@ class SingleOrchestrator:
             )
         except Exception as exc:
             reason = f"{type(exc).__name__}: {str(exc)[:500]}"
+            metrics['failure_type'] = type(exc).__name__
+            metrics['server_elapsed_ms'] = round((perf_counter()-started)*1000, 2)
+            try:
+                self.state_store.save_checkpoint(task_id, {
+                    'phase': 'failed', 'error': reason, 'context_metrics': dict(metrics)
+                })
+            except Exception:
+                logging.getLogger(__name__).exception("Unable to persist failure metrics for task %s", task_id)
             if run_id:
                 try:
                     self.state_store.finish_agent_run(

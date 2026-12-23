@@ -154,7 +154,9 @@ class OpenAiSpecialistDispatcher:
             while sources and not cs.within(self._messages(agent, context, sources, previous), trace[0], trace[1]):
                 sources.pop()
         if not sources:
-            raise ValueError("no usable evidence within specialist budget")
+            if not trace or not trace[0].enabled:
+                raise ValueError("no usable evidence within specialist budget")
+            raise cs.ContextBudgetExceeded("No usable evidence within specialist budget; shorten context or increase the configured context limit")
         completion = cs.complete(provider,
             self._messages(agent, context, sources, previous), agent.value,
             source_ids=[s["source_id"] for s in sources],
